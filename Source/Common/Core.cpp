@@ -98,17 +98,11 @@ return_value Core::Process()
     if (Device_Command)
         return ToReturn;
 
-    if (!Merge_Out.empty())
-    {
-        PerFile[0]->Merge_Finish();
-        if (XmlFiles.empty())
-            return ToReturn;
-    }
-
     // Set output defaults
-    if (XmlFiles.empty())
+    if (!Merge_Out.empty())
+        PerFile[0]->Merge_Finish(); // No XML by default if there is a merge output
+    else if (XmlFiles.empty())
     {
-        //TODO: select first output, last output or input in that case?
         OutFile XmlFile;
         XmlFile.File = Out;
         XmlFiles.push_back(XmlFile);
