@@ -28,6 +28,8 @@ vector<FILE*> Merge_Out;
 uint64_t Merge_Out_Size = -1;
 vector<string> Merge_OutputFileNames;
 bool Merge_OutputFileNames_IncludesStdOut = false;
+vector<vector<vector<merge_output_frame>>> Merge_OutputFrames;
+vector<uint64_t> Merge_OutputSizes;
 ostream* MergeInfo_Out = nullptr;
 ofstream Out;
 static ostream* Log;
@@ -116,6 +118,8 @@ namespace
         int                 Speed = INT_MIN;
         int                 FullConcealed = false;
         bool                NoData = false;
+        size_t              Source_FilePos = (size_t)-1;  // Input file of the analysis of this frame
+        size_t              Source_FramePos = (size_t)-1; // Position of this frame in the analysis of the input file
 
         per_frame() = default;
         per_frame(status const& Status_, ::TimeCode const& TC_, uint8_t* const& BlockStatus_, size_t BlockStatus_Count_) :
@@ -271,23 +275,25 @@ namespace
                 delete Input;
         }
 
-        void AddFrameAnalysis(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed);
+        void AddFrameAnalysis(size_t InputPos, size_t FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed);
         void AddFrameData(size_t InputPos, const uint8_t* Buffer, size_t Buffer_Size);
         void Finish();
 
     private:
         bool Init();
         bool ManageRepeatedFrame(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
-        bool AppendFrameToList(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
+        bool AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
         bool ManagePartialFrame(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
         bool TcSyncStart();
         bool SyncEnd(bool Force = false);
         bool Process(float Speed);
+        void AddOutputFrame(size_t OutputPos, size_t Prefered_Frame, size_t Write_Size);
         bool Stats();
 
         mutex Mutex;
         vector<per_file*> Inputs;
         per_file Output;
+        vector<size_t> Output_FrameCounts; // Per output
         size_t Segment_Pos = 0;
         size_t Frame_Pos = 0;
         size_t Count_Last_Missing_Frames = 0;
@@ -335,9 +341,9 @@ namespace
 }
 
 //---------------------------------------------------------------------------
-void dv_merge::AddFrameAnalysis(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed)
+void dv_merge::AddFrameAnalysis(size_t InputPos, size_t FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed)
 {
-    Merge_Private.AddFrameAnalysis(InputPos, FrameData, Speed);
+    Merge_Private.AddFrameAnalysis(InputPos, FramePos, FrameData, Speed);
     RewindToTimeCode = Merge_Private.RewindToTimeCode;
     Merge_Private.RewindToTimeCode = TimeCode();
 }
@@ -371,6 +377,11 @@ bool dv_merge_private::Init()
         else
             Output.Copies.push_back(Merge_Out[Pos]);
     }
+    Output_FrameCounts.resize(Merge_Out.size());
+    Merge_OutputFrames.clear();
+    Merge_OutputFrames.resize(Merge_Out.size());
+    Merge_OutputSizes.clear();
+    Merge_OutputSizes.resize(Merge_Out.size());
     Log = MergeInfo_Out ? MergeInfo_Out : (Merge_OutputFileNames_IncludesStdOut ? &cerr : &cout);
 
     Merge_Help();
@@ -485,7 +496,7 @@ bool dv_merge_private::ManageRepeatedFrame(size_t InputPos, const MediaInfo_Even
 }
 
 //---------------------------------------------------------------------------
-bool dv_merge_private::AppendFrameToList(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData)
+bool dv_merge_private::AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData)
 {
     auto& Input = Inputs[InputPos];
     auto& Frames = Input->Segments.back().Frames;
@@ -506,6 +517,8 @@ bool dv_merge_private::AppendFrameToList(size_t InputPos, const MediaInfo_Event_
     CurrentFrame.Speed = GetDvSpeed(*FrameData);
     CurrentFrame.FullConcealed = coherency_flags(FrameData).full_conceal();
     CurrentFrame.NoData = coherency_flags(FrameData).no_data();
+    CurrentFrame.Source_FilePos = Source_FilePos;
+    CurrentFrame.Source_FramePos = Source_FramePos;
 
     // Time code jumps - after first frame
     timecode TC_Temp(FrameData);
@@ -1538,6 +1551,7 @@ bool dv_merge_private::Process(float Speed)
             {
                 fwrite(Output.OutputBuffer, Write_Size, 1, Output.F);
                 Output.F_Pos += Write_Size;
+                AddOutputFrame(0, Prefered_Frame, Write_Size);
             }
 
             for (size_t Pos = 0; Pos < Output.Copies.size(); Pos++)
@@ -1546,6 +1560,7 @@ bool dv_merge_private::Process(float Speed)
                     (!Frame_Speed || (OutputFrames_Speeds.size() > Pos+1 && OutputFrames_Speeds[Pos+1])))
                 {
                     fwrite(Output.OutputBuffer, Write_Size, 1, Output.Copies[Pos]);
+                    AddOutputFrame(Pos + 1, Prefered_Frame, Write_Size);
                 }
             }
 
@@ -1576,8 +1591,44 @@ bool dv_merge_private::Process(float Speed)
 }
 
 //---------------------------------------------------------------------------
-void dv_merge_private::AddFrameAnalysis(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed)
+// Keep track of the input frames written in an output, for output specific reports
+void dv_merge_private::AddOutputFrame(size_t OutputPos, size_t Prefered_Frame, size_t Write_Size)
 {
+    if (OutputPos >= Output_FrameCounts.size())
+        return;
+    auto OutputFramePos = Output_FrameCounts[OutputPos]++;
+    Merge_OutputSizes[OutputPos] += Write_Size;
+
+    // One analyzed frame per input file, preferred input first
+    auto& PerFile = Merge_OutputFrames[OutputPos];
+    const auto Input_Count = Inputs.size();
+    for (size_t j = 0; j <= Input_Count; j++)
+    {
+        auto i = j ? (j - 1) : Prefered_Frame;
+        if (i >= Input_Count || (j && i == Prefered_Frame))
+            continue;
+        auto& Input = Inputs[i];
+        if (Segment_Pos >= Input->Segments.size())
+            continue;
+        auto& Frames = Input->Segments[Segment_Pos].Frames;
+        if (Frame_Pos >= Frames.size())
+            continue;
+        auto& Frame = Frames[Frame_Pos];
+        if (Frame.Source_FilePos == (size_t)-1 || Frame.Source_FramePos == (size_t)-1)
+            continue;
+        if (Frame.Source_FilePos >= PerFile.size())
+            PerFile.resize(Frame.Source_FilePos + 1);
+        auto& List = PerFile[Frame.Source_FilePos];
+        if (!List.empty() && List.back().Output == OutputFramePos)
+            continue; // Already a frame from this input file (e.g. auto-rewind takes)
+        List.push_back({ Frame.Source_FramePos, OutputFramePos });
+    }
+}
+
+//---------------------------------------------------------------------------
+void dv_merge_private::AddFrameAnalysis(size_t InputPos, size_t FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed)
+{
+    auto Source_FilePos = InputPos;
     if (Input_Rewind_Pos && LastBadFrame != -1)
     {
         if (Frame_Pos > LastBadFrame + 1)
@@ -1604,7 +1655,7 @@ void dv_merge_private::AddFrameAnalysis(size_t InputPos, const MediaInfo_Event_D
         return;
     if (ManageRepeatedFrame(InputPos, FrameData))
         return;
-    if (AppendFrameToList(InputPos, FrameData))
+    if (AppendFrameToList(InputPos, Source_FilePos, FramePos, FrameData))
         return;
     if (ManagePartialFrame(InputPos, FrameData))
         return;
@@ -1676,6 +1727,10 @@ void dv_merge_private::Finish()
         Count_Last_OK_Frames = 0;
     }
     while (!Process(0));
+
+    // Outputs are complete, other outputs (XML...) may read them
+    for (auto F : Merge_Out)
+        fflush(F);
 
     // Post-processing
     if (Stats())

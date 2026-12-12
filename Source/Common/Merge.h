@@ -51,11 +51,20 @@ extern float Device_Speed;
 struct MediaInfo_Event_DvDif_Analysis_Frame_1;
 struct MediaInfo_Event_Global_Demux_4;
 
+// Frames written in the merge outputs, filled during the merge
+struct merge_output_frame
+{
+    size_t Input;  // Frame position in the analysis of the input file
+    size_t Output; // Frame position in the output
+};
+extern vector<vector<vector<merge_output_frame>>> Merge_OutputFrames; // Per output (same order as Merge_OutputFileNames), per input file (Merge_FilePos)
+extern vector<uint64_t> Merge_OutputSizes; // Per output (same order as Merge_OutputFileNames)
+
 //---------------------------------------------------------------------------
 class dv_merge
 {
 public:
-    void AddFrameAnalysis(size_t Merge_FilePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed);
+    void AddFrameAnalysis(size_t Merge_FilePos, size_t FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed);
     void AddFrameData(size_t Merge_FilePos, const uint8_t* Buffer, size_t Buffer_Size);
     void Finish();
 

@@ -863,7 +863,7 @@ void file::AddFrameAnalysis(const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameD
     {
         auto Speed = abs(Speed_Before) > abs(Speed_After) ? Speed_Before : Speed_After;
         Speed_Before = Speed_After;
-        Merge.AddFrameAnalysis(Merge_FilePos, FrameData, Speed);
+        Merge.AddFrameAnalysis(Merge_FilePos, PerFrame.size() - 1, FrameData, Speed);
         #if defined(ENABLE_CAPTURE) || defined(ENABLE_SIMULATOR)
         if (TransportControlsSupported() && Merge.RewindToTimeCode.HasValue())
         {
