@@ -13,7 +13,6 @@
 #include "ZenLib/Ztring.h"
 #include <bitset>
 #include <cstddef>
-#include <algorithm>
 #include <map>
 #include <queue>
 using namespace ZenLib;
@@ -231,27 +230,36 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
         "\t\t<library version=\"" + MediaInfo_Version() + "\">MediaInfoLib</library>\n"
         "\t</creator>\n";
 
-    bool OutputFrames_Speed = true;
-    bool OutputFrames_Concealed = true;
-
-    auto It = find(Merge_OutputFileNames.begin(), Merge_OutputFileNames.end(), Out.Merge_OutputFileName);
-    if (It != Merge_OutputFileNames.end())
-    {
-        size_t Pos = It - Merge_OutputFileNames.begin();
-        OutputFrames_Speed = OutputFrames_Speeds[Pos];
-        OutputFrames_Concealed = OutputFrames_Concealeds[Pos];
-    }
+    // Merge output described by this report, if any
+    auto Merge_OutputPos = Out.Merge_OutputPos < Merge_OutputFileNames.size() ? Out.Merge_OutputPos : (size_t)-1;
+    const auto& Merge_OutputFileName = Merge_OutputPos != (size_t)-1 ? Merge_OutputFileNames[Merge_OutputPos] : (Merge_OutputFileNames.empty() ? string() : Merge_OutputFileNames[0]);
 
     for (const auto& File : PerFile)
     {
         // Media header
         if (File->CaptureMode == Capture_Mode_DV && !File->MI.Count_Get(Stream_General))
             continue; // Show the file only if it exists
-        Text += "\t<media";
+        auto Format_G = File->MI.Get(Stream_General, 0, __T("Format"));
+        auto Format_V = File->MI.Get(Stream_Video, 0, __T("Format"));
+        format Format;
+        if (Format_G == __T("DAT"))
+            Format = Format_DAT;
+        else if (Format_V == __T("DV"))
+            Format = Format_DV;
+        else
+            Format = Format_Unknown;
 
-        auto FileName = Ztring().From_Local(Out.Merge_OutputFileName);
-        if (FileName.empty() && File->CaptureMode == Capture_Mode_DV)
-            FileName = File->MI.Get(Stream_General, 0, __T("CompleteName"));
+        // Frames written in the merge output
+        output_view View;
+        bool UseView = Merge_OutputPos != (size_t)-1 && File->CaptureMode == Capture_Mode_DV && Format == Format_DV && View.Set(*File, Merge_OutputPos);
+        const auto& PerFrame = UseView ? View.PerFrame : File->PerFrame;
+        const auto& PerChange = UseView ? View.PerChange : File->PerChange;
+        bool IsOutput = UseView && Merge_InputFileNames.size() == 1; // The media is the merge output
+
+        Text += "\t<media";
+        auto FileName = File->CaptureMode == Capture_Mode_DV && (!IsOutput || Merge_OutputFileName == "-") ? File->MI.Get(Stream_General, 0, __T("CompleteName")) : __T("");
+        if (FileName.empty() && !Merge_OutputFileName.empty())
+            FileName = Ztring().From_Local(Merge_OutputFileName);
         if (!FileName.empty())
         {
             Text += " ref=\"";
@@ -264,18 +272,9 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
             Text += Merge_InputFileNames[0];
             Text += '\"';
         }
-        auto Format_G = File->MI.Get(Stream_General, 0, __T("Format"));
-        auto Format_V = File->MI.Get(Stream_Video, 0, __T("Format"));
-        format Format;
-        if (Format_G == __T("DAT"))
-            Format = Format_DAT;
-        else if (Format_V == __T("DV"))
-            Format = Format_DV;
-        else
-            Format = Format_Unknown;
         if (File->CaptureMode == Capture_Mode_DV)
         {
-            if (Format == Format_Unknown || File->PerFrame.empty() || File->PerChange.empty())
+            if (Format == Format_Unknown || PerFrame.empty() || PerChange.empty())
             {
                 if (Format == Format_Unknown)
                     Text += " error=\"not supported\"";
@@ -284,46 +283,31 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                 Text += "/>\n";
                 continue; // Show the file only if there is some DV content
             }
-
-            if (!Out.Merge_OutputFileName.empty())
+            if (IsOutput)
+                Format_G = __T("DV"); // Merge output is always raw DV
+            if (!Format_G.empty())
             {
-                MediaInfo tmpMI;
-                if (tmpMI.Open(Ztring().From_Local(Out.Merge_OutputFileName)))
-                {
-                    auto Format = tmpMI.Get(Stream_General, 0, __T("Format"));
-                    if (!Format.empty())
-                    {
-                        Text += " format=\"";
-                        Text += Ztring(Format).To_UTF8();
-                        Text += '\"';
-                    }
-
-                    auto FileSize = tmpMI.Get(Stream_General, 0, __T("FileSize"));
-                    if (!FileSize.empty())
-                    {
-                        Text += " size=\"";
-                        Text += Ztring(FileSize).To_UTF8();
-                        Text += '\"';
-                    }
-                }
+                Text += " format=\"";
+                Text += Ztring(Format_G).To_UTF8();
+                Text += '\"';
+            }
+            Ztring FileSize;
+            if (IsOutput)
+            {
+                if (View.Size != (uint64_t)-1)
+                    FileSize = Ztring::ToZtring(View.Size);
             }
             else
             {
-                if (!Format_G.empty())
-                {
-                    Text += " format=\"";
-                    Text += Ztring(Format_G).To_UTF8();
-                    Text += '\"';
-                }
-                auto FileSize = File->MI.Get(Stream_General, 0, __T("FileSize"));
+                FileSize = File->MI.Get(Stream_General, 0, __T("FileSize"));
                 if (FileSize.empty() && Merge_Out_Size != -1)
                     FileSize = Ztring::ToZtring(Merge_Out_Size);
-                if (!FileSize.empty())
-                {
-                    Text += " size=\"";
-                    Text += Ztring(FileSize).To_UTF8();
-                    Text += '\"';
-                }
+            }
+            if (!FileSize.empty())
+            {
+                Text += " size=\"";
+                Text += Ztring(FileSize).To_UTF8();
+                Text += '\"';
             }
         }
         #if defined(ENABLE_DECKLINK) || defined(ENABLE_SIMULATOR)
@@ -340,10 +324,10 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                 continue; // Show the file only if there is some content
             }
 
-            if (!Out.Merge_OutputFileName.empty())
+            if (!Merge_Out.empty())
             {
                 MediaInfo tmpMI;
-                if (tmpMI.Open(Ztring().From_Local(Out.Merge_OutputFileName)))
+                if (tmpMI.Open(Ztring().From_Local(Merge_OutputFileName)))
                 {
                     auto Format = tmpMI.Get(Stream_General, 0, __T("Format"));
                     if (!Format.empty())
@@ -537,17 +521,11 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
         #endif
 
         // By Frame - For each line
-        auto FrameNumber_Max = File->PerFrame.size() - 1;
-        auto PerChange_Next = File->PerChange.begin();
+        auto FrameNumber_Max = PerFrame.size() - 1;
+        auto PerChange_Next = PerChange.begin();
         auto ShowFrames = true;
-        auto FramesElement = false;
         queue<size_t> Captions_Partial[2]; // 0 = Out, 1 = In
-
-        const MediaInfo_Event_DvDif_Analysis_Frame_1* FirstFrame = nullptr;
-        const MediaInfo_Event_DvDif_Analysis_Frame_1* LastFrame = nullptr;
-        vector<decltype(FrameNumber_Max)> IgnoredFrames;
-
-        for (const auto& Frame : File->PerFrame)
+        for (const auto& Frame : PerFrame)
         {
             string abst;
             auto AbstBf = abst_bf(Frame->AbstBf);
@@ -613,46 +591,34 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                 }
             }
 
-            decltype(FrameNumber_Max) FrameNumber = &Frame - &*File->PerFrame.begin();
+            decltype(FrameNumber_Max) FrameNumber = &Frame - &*PerFrame.begin();
+            auto ShowFrame = ShowFrames || FrameNumber == FrameNumber_Max || Frame_HasErrors(Frame) || abst_r || abst_nc || tc_r || tc_nc;
 
             if (ShowFrames)
             {
                 ShowFrames = false;
-                FirstFrame = nullptr;
-                LastFrame = nullptr;
-                IgnoredFrames.clear();
+
+                if (FrameNumber)
+                    Text += "\t\t</frames>\n";
 
                 const auto Change = *PerChange_Next;
                 PerChange_Next++;
 
                 auto no_sourceorcontrol_aud_Everywhere = true;
-                const auto& Frame2_Max = PerChange_Next != File->PerChange.end() ? (File->PerFrame.begin() + (*PerChange_Next)->FrameNumber) : File->PerFrame.end();
-                for (auto Frame2 = File->PerFrame.begin() + FrameNumber; Frame2 < Frame2_Max; ++Frame2)
+                const auto& Frame2_Max = PerChange_Next != PerChange.end() ? (PerFrame.begin() + (*PerChange_Next)->FrameNumber) : PerFrame.end();
+                for (auto Frame2 = PerFrame.begin() + FrameNumber; Frame2 < Frame2_Max; ++Frame2)
                 {
                     coherency_flags Coherency(*Frame2);
                     if (Coherency.no_pack_aud() || !Coherency.no_sourceorcontrol_aud())
+                    {
                         no_sourceorcontrol_aud_Everywhere = false;
-
-                    if (!OutputFrames_Concealed && Coherency.full_conceal())
-                    {
-                        IgnoredFrames.push_back(Frame2 - File->PerFrame.begin());
-                        continue;
+                        break;
                     }
-
-                    if (!OutputFrames_Speed && !GetDvSpeedIsNormalPlayback(GetDvSpeed(**Frame2)))
-                    {
-                        IgnoredFrames.push_back(Frame2 - File->PerFrame.begin());
-                        continue;
-                    }
-
-                    if (!FirstFrame)
-                        FirstFrame = *Frame2;
-                    LastFrame = *Frame2;
                 }
 
                 if (!no_sourceorcontrol_aud_Everywhere)
                 {
-                    if (!Options[Option_CaptionPresenceChange] && PerChange_Next != File->PerChange.end())
+                    if (!Options[Option_CaptionPresenceChange] && PerChange_Next != PerChange.end())
                     {
                         Captions_Partial[0] = {};
                         Captions_Partial[1] = {};
@@ -667,7 +633,7 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                             const auto Size_After = Change->EventSize - Offset_After;
                             if ((Size_Before && memcmp((const char*)&Change->Captions_Flags - Size_Before, (const char*)&(*PerChange_Next)->Captions_Flags - Size_Before, Size_Before))
                                 || (Size_After && memcmp((const char*)&Change->Captions_Flags + sizeof(MediaInfo_Event_DvDif_Change_0::Captions_Flags), (const char*)&(*PerChange_Next)->Captions_Flags + sizeof(MediaInfo_Event_DvDif_Change_0::Captions_Flags), Size_After))
-                                || ((*PerChange_Next)->FrameNumber && GetDvSpeedHasChanged(File->PerFrame[(*PerChange_Next)->FrameNumber - 1], File->PerFrame[(*PerChange_Next)->FrameNumber]))
+                                || ((*PerChange_Next)->FrameNumber && GetDvSpeedHasChanged(PerFrame[(*PerChange_Next)->FrameNumber - 1], PerFrame[(*PerChange_Next)->FrameNumber]))
                                 || ((Change->Captions_Flags&(~1)) != ((*PerChange_Next)->Captions_Flags&(~1)))) // Any bit but bit 0
                                 break;
                             HasChanges = true;
@@ -676,7 +642,7 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                                 Captions_Partial[CaptionsOn].push((*PerChange_Next)->FrameNumber);
                             PerChange_Next++;
                         }
-                        while (PerChange_Next != File->PerChange.end());
+                        while (PerChange_Next != PerChange.end());
                         if (!HasChanges)
                         {
                             Captions_Partial[0] = {};
@@ -684,33 +650,21 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                         }
                     }
                 }
-
-                if (!FirstFrame || !LastFrame)
-                {
-                    if (PerChange_Next != File->PerChange.end() && (*PerChange_Next)->FrameNumber == FrameNumber + 1)
-                        ShowFrames = true; // For next frame
-                    continue;
-                }
-
-                if (FramesElement)
-                    Text += "\t\t</frames>\n";
-
-                FramesElement = true;
                 Text += "\t\t<frames";
                 {
-                    auto FrameCount = (PerChange_Next != File->PerChange.end() ? (*PerChange_Next)->FrameNumber : (FrameNumber_Max + 1)) - FrameNumber - IgnoredFrames.size();
+                    auto FrameCount = (PerChange_Next != PerChange.end() ? (*PerChange_Next)->FrameNumber : (FrameNumber_Max + 1)) - FrameNumber;
                     Text += " count=\"";
                     Text += to_string(FrameCount);
                     Text += '\"';
                 }
                 {
-                    auto TimeStamp_Begin = FirstFrame->PTS / 1000000000.0; // FrameNumber / File->FrameRate;
+                    auto TimeStamp_Begin = Frame->PTS / 1000000000.0; // FrameNumber / File->FrameRate;
                     Text += " pts=\"";
                     seconds_to_timestamp(Text, TimeStamp_Begin, 6, true);
                     Text += '\"';
                 }
                 {
-                    auto TimeStamp_End = (LastFrame->PTS + LastFrame->DUR) / 1000000000.0; //(PerChange_Next != File->PerChange.end() ? (*PerChange_Next)->FrameNumber : (FrameNumber_Max + 1)) / File->FrameRate;
+                    auto TimeStamp_End = (PerChange_Next != PerChange.end() ? (*PerChange_Next)->PTS : (PerFrame.back()->PTS + PerFrame.back()->DUR)) / 1000000000.0; //(PerChange_Next != PerChange.end() ? (*PerChange_Next)->FrameNumber : (FrameNumber_Max + 1)) / File->FrameRate;
                     Text += " end_pts=\"";
                     seconds_to_timestamp(Text, TimeStamp_End, 6, true);
                     Text += '\"';
@@ -725,10 +679,10 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                     }
                 }
                 {
-                    auto FrameNumber = PerChange_Next != File->PerChange.end() ? (*PerChange_Next)->FrameNumber : (MediaInfo_int64u)File->PerFrame.size()-1;
-                    if (FrameNumber < File->PerFrame.size())
+                    auto FrameNumber = PerChange_Next != PerChange.end() ? (*PerChange_Next)->FrameNumber : (MediaInfo_int64u)PerFrame.size()-1;
+                    if (FrameNumber < PerFrame.size())
                     {
-                        auto AbstBf = abst_bf(File->PerFrame[FrameNumber]->AbstBf);
+                        auto AbstBf = abst_bf(PerFrame[FrameNumber]->AbstBf);
                         if (AbstBf.HasAbsoluteTrackNumberValue())
                         {
                             Text += " end_abst=\"";
@@ -808,7 +762,7 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                 {
                     Text += " no_sourceorcontrol_aud=\"1\"";
                 }
-                auto DvSpeed = GetDvSpeedIfNotPlayback(*FirstFrame);
+                auto DvSpeed = GetDvSpeedIfNotPlayback(*Frame);
                 if (DvSpeed != INT_MIN)
                 {
                     Text += " speed=\"";
@@ -860,21 +814,16 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
                 Text += ">\n";
             }
 
-            if (PerChange_Next != File->PerChange.end() && (*PerChange_Next)->FrameNumber == FrameNumber + 1)
-                ShowFrames = true; // For next frame
-
-            if (!FirstFrame || !LastFrame)
-                continue;
-
-            auto ShowFrame = false;
-            if (find(IgnoredFrames.begin(), IgnoredFrames.end(), FrameNumber) == IgnoredFrames.end())
+            if (PerChange_Next != PerChange.end() && (*PerChange_Next)->FrameNumber == FrameNumber + 1)
             {
-                if (Frame == FirstFrame || Frame == LastFrame || Frame_HasErrors(Frame) || abst_r || abst_nc || tc_r || tc_nc)
-                    ShowFrame = true;
+                ShowFrame = true;
+                ShowFrames = true; // For next frame
+            }
 
-                if ((!Captions_Partial[0].empty() && FrameNumber == Captions_Partial[0].front()) ||
-                    (!Captions_Partial[1].empty() && FrameNumber == Captions_Partial[1].front()))
-                    ShowFrame = true;
+            if ((!Captions_Partial[0].empty() && FrameNumber == Captions_Partial[0].front())
+                || (!Captions_Partial[1].empty() && FrameNumber == Captions_Partial[1].front()))
+            {
+                ShowFrame = true;
             }
 
             if (ShowFrame)
@@ -1138,8 +1087,7 @@ return_value Output_Xml(Core::OutFile& Out, std::vector<file*>& PerFile, bitset<
         }
 
         // Media footer
-        if (FramesElement)
-            Text += "\t\t</frames>\n";
+        Text += "\t\t</frames>\n";
         Text += "\t</media>\n";
     }
 

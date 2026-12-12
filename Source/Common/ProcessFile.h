@@ -109,11 +109,15 @@ enum decklink_timecode_format {
 // Class file
 //***************************************************************************
 
+// Split the current change if the last frame (FrameNumber) starts a new playback speed or audio source/control presence
+void AddFrameAnalysis_SplitChange(std::vector<MediaInfo_Event_DvDif_Change_0*>& PerChange, const std::vector<MediaInfo_Event_DvDif_Analysis_Frame_1*>& PerFrame, size_t FrameNumber, bool& no_sourceorcontrol_aud_set_in_first_frame);
+
 class file
 {
 public:
     MediaInfo MI;
     std::vector<MediaInfo_Event_DvDif_Change_0*> PerChange;
+    std::vector<MediaInfo_Event_DvDif_Change_0> PerChange_Stream; // Changes as reported by the stream parser, before the split per playback speed and audio source/control presence, MoreData not owned
     std::vector<MediaInfo_Event_DvDif_Analysis_Frame_1*> PerFrame;
     struct caption_fielddata
     {
@@ -176,6 +180,7 @@ public:
 
     // Merge
     void Merge_Finish() { Merge.Finish(); }
+    size_t Merge_FilePos_Get() const { return Merge_FilePos; }
 
 private:
     size_t Merge_FilePos;

@@ -177,6 +177,9 @@ All of these flags and options can also be viewed by typing ```dvrescue -h``` in
         if content is different between Dseq and/or has more than 1 field,
         extension is prefixed by 'dseq%dseq%.' and/or 'field%field%.'.
         There can be more than one instance of this option.
+        If there is a --merge option, the Closed Captions are the ones
+        of the next --merge output (or of the first one if there is no next one),
+        with time codes of this output.
 
     --cc-tc value
         Set Closed Captions output start time code to value.
@@ -188,6 +191,10 @@ All of these flags and options can also be viewed by typing ```dvrescue -h``` in
 
     --xml-output value | -x value
         Store XML output to value (file name).
+        There can be more than one instance of this option.
+        If there is a --merge option, the XML output describes the next
+        --merge output (or the first one if there is no next one),
+        with frames, frame numbers and timestamps of this output.
 
     --merge value | -m value
         Merge all input files into value (file name),
@@ -198,18 +205,21 @@ All of these flags and options can also be viewed by typing ```dvrescue -h``` in
 
     --merge-output-speed
         Report and merge frames having speed not meaning normal playback
-        Is default (it will change in the future).
+        in the next --merge output.
 
     --merge-ignore-speed
         Do not report and do not merge frames having speed not
-        meaning normal playback.
+        meaning normal playback in the next --merge output.
+        Is default.
 
     --merge-output-concealed
-        Report and merge frames having all blocks concealed.
-        Is default (it will change in the future).
+        Report and merge frames having all blocks concealed
+        in the next --merge output.
 
     --merge-ignore-concealed
-        Do not report and do not merge frames having all blocks concealed.
+        Do not report and do not merge frames having all blocks concealed
+        in the next --merge output.
+        Is default.
 
     --merge-log-missing
         Report frames considered as missing (due to time code jump etc).

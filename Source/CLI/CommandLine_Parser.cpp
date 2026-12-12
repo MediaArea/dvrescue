@@ -25,6 +25,7 @@ struct IUnknown; // Workaround for "combaseapi.h(229): error C2187: syntax error
 #else
 #include <ZenLib/Ztring.h>
 #endif
+#include <algorithm>
 #include <cfloat>
 #include <fstream>
 #include <iostream>
@@ -364,14 +365,14 @@ return_value Parse(Core &C, int argc, const char* argv_ansi[], const MediaInfoNa
                 OutputFrames_Concealeds.push_back(OutputFrames_Concealed);
             }
 
-            if (!C.XmlFiles.empty() && C.XmlFiles.back().Merge_OutputFileName.empty())
-                C.XmlFiles.back().Merge_OutputFileName = argv_ansi[i];
-
+            // Reports (XML, captions) requested before this merge output are about this merge output
+            for (auto& XmlFile : C.XmlFiles)
+                if (XmlFile.Merge_OutputFileName.empty())
+                    XmlFile.Merge_OutputFileName = argv_ansi[i];
             for (auto& CaptionFileNames : C.CaptionsFileNames)
-            {
-                if (CaptionFileNames.second.back().Merge_OutputFileName.empty())
-                    CaptionFileNames.second.back().Merge_OutputFileName = argv_ansi[i];
-            }
+                for (auto& CaptionFile : CaptionFileNames.second)
+                    if (CaptionFile.Merge_OutputFileName.empty())
+                        CaptionFile.Merge_OutputFileName = argv_ansi[i];
         }
         else if (!strcmp(argv_ansi[i], "--merge-log"))
         {
@@ -894,7 +895,27 @@ return_value Parse(Core &C, int argc, const char* argv_ansi[], const MediaInfoNa
         Merge_OutputFileNames.push_back("-"); // Put stdout at last position
         OutputFrames_Speeds.push_back(OutputFrames_Speed_StdOut);
         OutputFrames_Concealeds.push_back(OutputFrames_Concealed_StdOut);
-      }
+    }
+
+    // Merge output described by each report (XML, captions), reports after the last merge output are about the first merge output
+    auto Merge_OutputPos_Set = [&](Core::OutFile& OutFile)
+    {
+        if (Merge_OutputFileNames.empty())
+            return;
+        if (OutFile.Merge_OutputFileName.empty())
+            OutFile.Merge_OutputPos = 0;
+        else
+        {
+            auto Merge_OutputFileName = find(Merge_OutputFileNames.begin(), Merge_OutputFileNames.end(), OutFile.Merge_OutputFileName);
+            if (Merge_OutputFileName != Merge_OutputFileNames.end())
+                OutFile.Merge_OutputPos = Merge_OutputFileName - Merge_OutputFileNames.begin();
+        }
+    };
+    for (auto& XmlFile : C.XmlFiles)
+        Merge_OutputPos_Set(XmlFile);
+    for (auto& CaptionFileNames : C.CaptionsFileNames)
+        for (auto& CaptionFile : CaptionFileNames.second)
+            Merge_OutputPos_Set(CaptionFile);
 
     if (ShowFrames_Missing == -1)
         ShowFrames_Missing = MergeInfo_Format ? false : true;

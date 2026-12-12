@@ -116,12 +116,12 @@ All of these options can also be viewed by typing `dvrescue -h` into the command
 
     --m [value]                   Merge all input files into value (file name), picking the best part of each file.
     --merge-log value             Store merge log to value (file name).
-    --merge-output-speed          Report and merge frames having speed not meaning normal playback
-                                      Is default (it will change in the future).
-    --merge-ignore-speed          Do not report and do not merge frames having speed not meaning normal playback.
-    --merge-output-concealed      Report and merge frames having all blocks concealed.
-                                      Is default (it will change in the future).
-    --merge-ignore-concealed      Do not report and do not merge frames having all blocks concealed.
+    --merge-output-speed          Report and merge frames having speed not meaning normal playback in the next --merge output.
+    --merge-ignore-speed          Do not report and do not merge frames having speed not meaning normal playback in the next --merge output.
+                                      Is default.
+    --merge-output-concealed      Report and merge frames having all blocks concealed in the next --merge output.
+    --merge-ignore-concealed      Do not report and do not merge frames having all blocks concealed in the next --merge output.
+                                      Is default.
     --merge-log-missing           Report frames considered as missing (due to time code jump etc).
                                       Is default if information output format is not CSV.
     --merge-hide-missing          Do not report frames considered as missing (due to time code jump etc).

@@ -666,6 +666,48 @@ void file::AddChange(const MediaInfo_Event_DvDif_Change_0* FrameData)
         ToPush->MoreData = MoreData;
     }
     PerChange.push_back(ToPush);
+    PerChange_Stream.push_back(*ToPush);
+}
+
+//---------------------------------------------------------------------------
+void AddFrameAnalysis_SplitChange(std::vector<MediaInfo_Event_DvDif_Change_0*>& PerChange, const std::vector<MediaInfo_Event_DvDif_Analysis_Frame_1*>& PerFrame, size_t FrameNumber, bool& no_sourceorcontrol_aud_set_in_first_frame)
+{
+    if (PerChange.empty() || PerFrame.empty())
+        return;
+    const auto Frame = PerFrame.back();
+    coherency_flags Coherency(Frame);
+    if (!no_sourceorcontrol_aud_set_in_first_frame && !(Coherency.no_pack_aud() || !Coherency.no_sourceorcontrol_aud()))
+    {
+        if (Frame->FrameNumber == PerChange.back()->FrameNumber)
+            no_sourceorcontrol_aud_set_in_first_frame = true;
+    }
+    if (no_sourceorcontrol_aud_set_in_first_frame && (Coherency.no_pack_aud() || !Coherency.no_sourceorcontrol_aud()) || GetDvSpeedHasChanged(PerFrame))
+    {
+        if (PerChange.back()->FrameNumber != FrameNumber)
+        {
+            auto& PerChange_Last = PerChange.back();
+            MediaInfo_Event_DvDif_Change_0* PerChange_ToPush = new MediaInfo_Event_DvDif_Change_0();
+            std::memcpy(PerChange_ToPush, PerChange_Last, sizeof(MediaInfo_Event_DvDif_Change_0));
+            if (PerChange_Last->MoreData)
+            {
+                size_t SizeToCopy = *((size_t*)PerChange_Last->MoreData) + sizeof(size_t);
+                auto MoreData = new uint8_t[SizeToCopy];
+                std::memcpy(MoreData, PerChange_Last->MoreData, SizeToCopy);
+                PerChange_ToPush->MoreData = MoreData;
+            }
+            PerChange_Last->AudioRate_N = 0;
+            PerChange_Last->AudioRate_D = 0;
+            PerChange_Last->AudioChannels = 0;
+            PerChange_Last->AudioBitDepth = 0;
+            PerChange_ToPush->FrameNumber = FrameNumber;
+            PerChange_ToPush->PCR = Frame->PCR;
+            PerChange_ToPush->DTS = Frame->DTS;
+            PerChange_ToPush->PTS = Frame->PTS;
+            PerChange_ToPush->DUR = Frame->DUR;
+            PerChange.push_back(PerChange_ToPush);
+        }
+        no_sourceorcontrol_aud_set_in_first_frame = false;
+    }
 }
 
 //---------------------------------------------------------------------------
@@ -831,33 +873,7 @@ void file::AddFrameAnalysis(const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameD
         ToPush->MoreData = MoreData;
     }
     PerFrame.push_back(ToPush);
-
-    coherency_flags Coherency(FrameData);
-    if (!no_sourceorcontrol_aud_set_in_first_frame && !(Coherency.no_pack_aud() || !Coherency.no_sourceorcontrol_aud()))
-    {
-        if (!PerChange.empty() && ToPush->FrameNumber == PerChange.back()->FrameNumber)
-            no_sourceorcontrol_aud_set_in_first_frame = true;
-    }
-    if (no_sourceorcontrol_aud_set_in_first_frame && (Coherency.no_pack_aud() || !Coherency.no_sourceorcontrol_aud()) || GetDvSpeedHasChanged(PerFrame))
-    {
-        if (PerChange.back()->FrameNumber != FrameNumber - 1)
-        {
-            auto& PerChange_Last = PerChange.back();
-            MediaInfo_Event_DvDif_Change_0* PerChange_ToPush = new MediaInfo_Event_DvDif_Change_0();
-            std::memcpy(PerChange_ToPush, PerChange_Last, sizeof(MediaInfo_Event_DvDif_Change_0));
-            PerChange_Last->AudioRate_N = 0;
-            PerChange_Last->AudioRate_D = 0;
-            PerChange_Last->AudioChannels = 0;
-            PerChange_Last->AudioBitDepth = 0;
-            PerChange_ToPush->FrameNumber = FrameNumber - 1; // Event FrameCount is currently wrong
-            PerChange_ToPush->PCR = ToPush->PCR;
-            PerChange_ToPush->DTS = ToPush->DTS;
-            PerChange_ToPush->PTS = ToPush->PTS;
-            PerChange_ToPush->DUR = ToPush->DUR;
-            PerChange.push_back(PerChange_ToPush);
-        }
-        no_sourceorcontrol_aud_set_in_first_frame = false;
-    }
+    AddFrameAnalysis_SplitChange(PerChange, PerFrame, FrameNumber - 1, no_sourceorcontrol_aud_set_in_first_frame); // Event FrameCount is currently wrong
 
     if (!Merge_Out.empty())
     {

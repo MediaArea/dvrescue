@@ -6,7 +6,9 @@
 
 //---------------------------------------------------------------------------
 #include "Common/Output.h"
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 //---------------------------------------------------------------------------
 
 //***************************************************************************
@@ -374,4 +376,146 @@ return_value Write(ostream& Out, string& ToWrite, ostream* Err, const char* cons
     }
 
     return ReturnValue_OK;
+}
+
+//***************************************************************************
+// Merge output view
+//***************************************************************************
+
+//---------------------------------------------------------------------------
+static bool Change_IsSame(const MediaInfo_Event_DvDif_Change_0& A, const MediaInfo_Event_DvDif_Change_0& B)
+{
+    if (A.Width != B.Width
+     || A.Height != B.Height
+     || A.VideoChromaSubsampling != B.VideoChromaSubsampling
+     || A.VideoScanType != B.VideoScanType
+     || A.VideoRatio_N != B.VideoRatio_N
+     || A.VideoRatio_D != B.VideoRatio_D
+     || A.VideoRate_N != B.VideoRate_N
+     || A.VideoRate_D != B.VideoRate_D
+     || A.AudioRate_N != B.AudioRate_N
+     || A.AudioRate_D != B.AudioRate_D
+     || A.AudioChannels != B.AudioChannels
+     || A.AudioBitDepth != B.AudioBitDepth
+     || A.Captions_Flags != B.Captions_Flags)
+        return false;
+    if (!A.MoreData || !B.MoreData)
+        return !A.MoreData && !B.MoreData;
+    auto Size = *((size_t*)A.MoreData);
+    return Size == *((size_t*)B.MoreData) && !memcmp(A.MoreData, B.MoreData, Size + sizeof(size_t));
+}
+
+//---------------------------------------------------------------------------
+output_view::~output_view()
+{
+    for (auto Change : PerChange)
+        delete Change;
+}
+
+//---------------------------------------------------------------------------
+bool output_view::Set(const file& File, size_t Merge_OutputPos)
+{
+    if (Merge_OutputPos >= Merge_OutputFrames.size())
+        return false;
+    const auto& Output_PerFile = Merge_OutputFrames[Merge_OutputPos];
+    const auto FilePos = File.Merge_FilePos_Get();
+    static const vector<merge_output_frame> Empty;
+    const auto& OutputFrames = FilePos < Output_PerFile.size() ? Output_PerFile[FilePos] : Empty;
+    if (Merge_OutputPos < Merge_OutputSizes.size())
+        Size = Merge_OutputSizes[Merge_OutputPos];
+
+    // Stream changes (before split), for finding the frame rate and the config of each frame
+    const auto& Changes = File.PerChange_Stream;
+    auto GetChange = [&](size_t InputFramePos) -> size_t
+    {
+        auto Next = upper_bound(Changes.begin(), Changes.end(), InputFramePos, [](size_t Pos, const MediaInfo_Event_DvDif_Change_0& Change) { return Pos < Change.FrameNumber; });
+        return Next == Changes.begin() ? (size_t)-1 : (Next - Changes.begin() - 1);
+    };
+
+    // Frames
+    vector<size_t> InputToView(File.PerFrame.size(), (size_t)-1);
+    vector<size_t> FrameChanges;
+    Frames.reserve(OutputFrames.size());
+    FrameChanges.reserve(OutputFrames.size());
+    for (const auto& OutputFrame : OutputFrames)
+    {
+        if (OutputFrame.Input >= File.PerFrame.size() || InputToView[OutputFrame.Input] != (size_t)-1)
+            continue;
+        InputToView[OutputFrame.Input] = Frames.size();
+        Frames.push_back(*File.PerFrame[OutputFrame.Input]); // Pointed data is still owned by File
+        auto& Frame = Frames.back();
+        auto ChangePos = GetChange(OutputFrame.Input);
+        FrameChanges.push_back(ChangePos);
+
+        // Position and timestamps in the output
+        Frame.FrameNumber = Frames.size() - 1;
+        Frame.StreamOffset = OutputFrame.Output * (Frame.BlockStatus_Count * 80);
+        auto PTS = Frame.PTS;
+        if (ChangePos != (size_t)-1 && Changes[ChangePos].VideoRate_N && Changes[ChangePos].VideoRate_D)
+            PTS = (MediaInfo_int64u)llround(OutputFrame.Output * 1000000000.0 * Changes[ChangePos].VideoRate_D / Changes[ChangePos].VideoRate_N);
+        else if (Frames.size() == 1)
+            PTS = 0;
+        else
+            PTS = Frames[Frames.size() - 2].PTS + Frames[Frames.size() - 2].DUR;
+        if (Frame.DTS != (MediaInfo_int64u)-1)
+            Frame.DTS = PTS;
+        if (Frame.PCR != (MediaInfo_int64u)-1)
+            Frame.PCR = PTS;
+        Frame.PTS = PTS;
+    }
+
+    // Changes, done the same way as during the analysis of the output
+    bool no_sourceorcontrol_aud_set_in_first_frame = false;
+    const MediaInfo_Event_DvDif_Change_0* Change_Current = nullptr;
+    PerFrame.reserve(Frames.size());
+    for (size_t i = 0; i < Frames.size(); i++)
+    {
+        auto& Frame = Frames[i];
+        auto ChangePos = FrameChanges[i];
+        if (ChangePos != (size_t)-1 && (!Change_Current || !Change_IsSame(*Change_Current, Changes[ChangePos])))
+        {
+            Change_Current = &Changes[ChangePos];
+            auto Change = new MediaInfo_Event_DvDif_Change_0(*Change_Current);
+            Change->FrameNumber = i;
+            Change->PCR = Frame.PCR;
+            Change->DTS = Frame.DTS;
+            Change->PTS = Frame.PTS;
+            Change->DUR = Frame.DUR;
+            PerChange.push_back(Change);
+        }
+        PerFrame.push_back(&Frame);
+        AddFrameAnalysis_SplitChange(PerChange, PerFrame, i, no_sourceorcontrol_aud_set_in_first_frame);
+    }
+    if (PerChange.empty() && !PerFrame.empty())
+    {
+        PerFrame.clear(); // No change info, not supported
+        return false;
+    }
+
+    // Captions
+    PerFrame_Captions_PerSeq_PerField.resize(File.PerFrame_Captions_PerSeq_PerField.size());
+    for (size_t Dseq = 0; Dseq < File.PerFrame_Captions_PerSeq_PerField.size(); Dseq++)
+    {
+        for (int Field = 0; Field < 2; Field++)
+        {
+            auto& Output_FieldData = PerFrame_Captions_PerSeq_PerField[Dseq].FieldData[Field];
+            for (const auto& Run : File.PerFrame_Captions_PerSeq_PerField[Dseq].FieldData[Field])
+            {
+                for (size_t i = 0; i < Run.Captions.size(); i++)
+                {
+                    auto InputFramePos = Run.StartFrameNumber + i;
+                    if (InputFramePos >= InputToView.size() || InputToView[InputFramePos] == (size_t)-1)
+                        continue; // Not in the output
+                    auto ViewFramePos = InputToView[InputFramePos];
+                    if (Output_FieldData.empty() || Output_FieldData.back().StartFrameNumber + Output_FieldData.back().Captions.size() != ViewFramePos || Output_FieldData.back().DUR != Run.DUR)
+                        Output_FieldData.emplace_back(Frames[ViewFramePos].PTS / 1000000000.0, Run.DUR, ViewFramePos);
+                    Output_FieldData.back().Captions.push_back(Run.Captions[i]);
+                }
+            }
+        }
+    }
+    while (!PerFrame_Captions_PerSeq_PerField.empty() && PerFrame_Captions_PerSeq_PerField.back().FieldData[0].empty() && PerFrame_Captions_PerSeq_PerField.back().FieldData[1].empty())
+        PerFrame_Captions_PerSeq_PerField.pop_back();
+
+    return true;
 }

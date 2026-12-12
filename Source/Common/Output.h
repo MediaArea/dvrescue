@@ -188,6 +188,32 @@ bool GetDvSpeedHasChanged(const MediaInfo_Event_DvDif_Analysis_Frame_1* Previous
 bool GetDvSpeedHasChanged(const std::vector<MediaInfo_Event_DvDif_Analysis_Frame_1*>& PerFrame);
 
 //***************************************************************************
+// Merge output view
+//***************************************************************************
+
+// Analysis of an input file restricted to the frames written in a merge output,
+// with frame numbers, timestamps, positions and changes as in the output
+class output_view
+{
+public:
+    output_view() = default;
+    output_view(const output_view&) = delete;
+    output_view& operator=(const output_view&) = delete;
+    ~output_view();
+
+    // Returns false if the frames written in this merge output are not known
+    bool Set(const file& File, size_t Merge_OutputPos);
+
+    vector<MediaInfo_Event_DvDif_Analysis_Frame_1*> PerFrame;
+    vector<MediaInfo_Event_DvDif_Change_0*> PerChange; // MoreData is not owned
+    vector<file::captions_data> PerFrame_Captions_PerSeq_PerField;
+    uint64_t Size = (uint64_t)-1; // Output size
+
+private:
+    vector<MediaInfo_Event_DvDif_Analysis_Frame_1> Frames;
+};
+
+//***************************************************************************
 // Writing
 //***************************************************************************
 

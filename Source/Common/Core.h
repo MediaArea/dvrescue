@@ -36,14 +36,15 @@ enum caption_kind
 class Core
 {
 public:
-    //Object
+    // Output file of a report (XML, captions)
     struct OutFile
     {
         ostream* File = nullptr;
         string   Name;
 
-        // Reference file, input if empty
-        string   Merge_OutputFileName;
+        // Merge output described by the report (position in Merge_OutputFileNames), input if -1
+        string   Merge_OutputFileName; // Only during command line parsing
+        size_t   Merge_OutputPos = (size_t)-1;
     };
 
     // Constructor/Destructor

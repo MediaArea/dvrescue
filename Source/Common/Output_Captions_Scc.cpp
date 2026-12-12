@@ -10,7 +10,6 @@
 #include "Common/ProcessFile.h"
 #include "TimeCode.h"
 #include <cmath>
-#include <algorithm>
 #include <fstream>
 //---------------------------------------------------------------------------
 
@@ -42,7 +41,7 @@ static void InjectBeforeExtension(string& Name, const char* ToInject, size_t Ind
 //***************************************************************************
 
 //---------------------------------------------------------------------------
-static return_value Output_Captions_Scc(const string& OutName, const TimeCode& TC_Base, const vector<file::captions_fielddata>& PerFrame_Captions, const vector<size_t>& IgnoredFrames, ostream* Err)
+static return_value Output_Captions_Scc(const string& OutName, const TimeCode& TC_Base, const vector<file::captions_fielddata>& PerFrame_Captions, ostream* Err)
 {
     auto ToReturn = ReturnValue_OK;
 
@@ -66,9 +65,6 @@ static return_value Output_Captions_Scc(const string& OutName, const TimeCode& T
     // By Frame - For each line
     for (const auto& Frame : PerFrame_Captions)
     {
-        if (find(IgnoredFrames.begin(), IgnoredFrames.end(), Frame.StartFrameNumber) != IgnoredFrames.end())
-            continue;
-
         TimeCode TC = TC_Base + Frame.StartFrameNumber;
         Text += TC.ToString();
 
@@ -101,43 +97,18 @@ static return_value Output_Captions_Scc(const string& OutName, const TimeCode& T
 return_value Output_Captions_Scc(const Core::OutFile& Out, const TimeCode* OffsetTimeCode, std::vector<file*>& PerFile, ostream* Err)
 {
     auto ToReturn = ReturnValue_OK;
-
-    bool OutputFrames_Speed = true;
-    bool OutputFrames_Concealed = true;
-
-    auto It = find(Merge_OutputFileNames.begin(), Merge_OutputFileNames.end(), Out.Merge_OutputFileName);
-    if (It != Merge_OutputFileNames.end())
-    {
-        size_t Pos = It - Merge_OutputFileNames.begin();
-        OutputFrames_Speed = OutputFrames_Speeds[Pos];
-        OutputFrames_Concealed = OutputFrames_Concealeds[Pos];
-    }
+    const auto& OutName = Out.Name;
 
     for (const auto& File : PerFile)
     {
-        if (File->PerFrame_Captions_PerSeq_PerField.empty())
+        // Frames written in the merge output
+        output_view View;
+        bool UseView = Out.Merge_OutputPos != (size_t)-1 && View.Set(*File, Out.Merge_OutputPos);
+        const auto& PerFrame = UseView ? View.PerFrame : File->PerFrame;
+        const auto& PerFrame_Captions_PerSeq_PerField = UseView ? View.PerFrame_Captions_PerSeq_PerField : File->PerFrame_Captions_PerSeq_PerField;
+
+        if (PerFrame_Captions_PerSeq_PerField.empty())
             continue; // Show the file only if there is some captions content
-
-        // filter
-        vector<size_t> IgnoredFrames;
-        if (!OutputFrames_Speed || !OutputFrames_Concealed)
-        {
-            for (auto Frame = File->PerFrame.begin(); Frame < File->PerFrame.end(); ++Frame)
-            {
-                coherency_flags Coherency(*Frame);
-                if (!OutputFrames_Concealed && Coherency.full_conceal())
-                {
-                    IgnoredFrames.push_back(Frame - File->PerFrame.begin());
-                    continue;
-                }
-
-                if (!OutputFrames_Speed && !GetDvSpeedIsNormalPlayback(GetDvSpeed(**Frame)))
-                {
-                    IgnoredFrames.push_back(Frame - File->PerFrame.begin());
-                    continue;
-                }
-            }
-        }
 
         // Init time code
         TimeCode TC_Base;
@@ -152,7 +123,7 @@ return_value Output_Captions_Scc(const Core::OutFile& Out, const TimeCode* Offse
         if (OffsetTimeCode && !TC_Base.IsValid())
         {
             // Try to use DV time code
-            auto FromDvTimecode = timecode(*File->PerFrame.begin());
+            auto FromDvTimecode = PerFrame.empty() ? timecode() : timecode(*PerFrame.begin());
             if (FromDvTimecode.HasValue())
             {
                 auto FromDvTimecodeSeconds = FromDvTimecode.TimeInSeconds();
@@ -165,17 +136,17 @@ return_value Output_Captions_Scc(const Core::OutFile& Out, const TimeCode* Offse
         }
 
         // Per Dseq
-        for (size_t i = 0; i < File->PerFrame_Captions_PerSeq_PerField.size(); i++) // Per Dseq
+        for (size_t i = 0; i < PerFrame_Captions_PerSeq_PerField.size(); i++) // Per Dseq
         {
             for (size_t j = 0; j < 2; j++) // Per field
             {
-                string OutNameWithDseq(Out.Name);
-                if (File->PerFrame_Captions_PerSeq_PerField.size() > 1)
+                string OutNameWithDseq(OutName);
+                if (PerFrame_Captions_PerSeq_PerField.size() > 1)
                     InjectBeforeExtension(OutNameWithDseq, ".dseq", i);
-                if (!File->PerFrame_Captions_PerSeq_PerField[i].FieldData[0].empty() && !File->PerFrame_Captions_PerSeq_PerField[i].FieldData[1].empty())
+                if (!PerFrame_Captions_PerSeq_PerField[i].FieldData[0].empty() && !PerFrame_Captions_PerSeq_PerField[i].FieldData[1].empty())
                     InjectBeforeExtension(OutNameWithDseq, ".field", i + 1);
 
-                if (!File->PerFrame_Captions_PerSeq_PerField[i].FieldData[j].empty() && !Output_Captions_Scc(OutNameWithDseq, TC_Base, File->PerFrame_Captions_PerSeq_PerField[i].FieldData[j], IgnoredFrames, Err))
+                if (!PerFrame_Captions_PerSeq_PerField[i].FieldData[j].empty() && !Output_Captions_Scc(OutNameWithDseq, TC_Base, PerFrame_Captions_PerSeq_PerField[i].FieldData[j], Err))
                     ToReturn = ReturnValue_ERROR;
             }
         }
