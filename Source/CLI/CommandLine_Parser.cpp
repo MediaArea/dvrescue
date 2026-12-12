@@ -181,10 +181,10 @@ return_value Parse(Core &C, int argc, const char* argv_ansi[], const MediaInfoNa
     const char* MergeInfo_OutputFileName = nullptr;
     const char* Merge_Rewind_BaseName = nullptr;
     bitset<Flag_Max> Flags;
-    bool OutputFrames_Speed = true;
-    bool OutputFrames_Speed_StdOut = true;
-    bool OutputFrames_Concealed = true;
-    bool OutputFrames_Concealed_StdOut = true;
+    bool OutputFrames_Speed = false;
+    bool OutputFrames_Speed_StdOut = false;
+    bool OutputFrames_Concealed = false;
+    bool OutputFrames_Concealed_StdOut = false;
 
     // Commands in priority
     for (int i = 1; i < argc; i++)
