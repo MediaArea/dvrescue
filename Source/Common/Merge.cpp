@@ -115,7 +115,8 @@ namespace
         buffer              Buffer;
         size_t              BlockStatus_Count = 0;
         uint8_t             RepeatCount = 0;
-        int                 Speed = INT_MIN;
+        int                 Speed = INT_MIN;     // From the DV stream
+        float               DeckSpeed = 0;       // From the deck, 0 if unknown
         int                 FullConcealed = false;
         bool                NoData = false;
         size_t              Source_FilePos = (size_t)-1;  // Input file of the analysis of this frame
@@ -282,7 +283,7 @@ namespace
     private:
         bool Init();
         bool ManageRepeatedFrame(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
-        bool AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
+        bool AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed);
         bool ManagePartialFrame(size_t InputPos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData);
         bool TcSyncStart();
         bool SyncEnd(bool Force = false);
@@ -496,7 +497,7 @@ bool dv_merge_private::ManageRepeatedFrame(size_t InputPos, const MediaInfo_Even
 }
 
 //---------------------------------------------------------------------------
-bool dv_merge_private::AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData)
+bool dv_merge_private::AppendFrameToList(size_t InputPos, size_t Source_FilePos, size_t Source_FramePos, const MediaInfo_Event_DvDif_Analysis_Frame_1* FrameData, float Speed)
 {
     auto& Input = Inputs[InputPos];
     auto& Frames = Input->Segments.back().Frames;
@@ -515,6 +516,7 @@ bool dv_merge_private::AppendFrameToList(size_t InputPos, size_t Source_FilePos,
     CurrentFrame.TC_SMPTE = timecode(FrameData);
     CurrentFrame.AbstBf = abst_bf(FrameData->AbstBf);
     CurrentFrame.Speed = GetDvSpeed(*FrameData);
+    CurrentFrame.DeckSpeed = Speed;
     CurrentFrame.FullConcealed = coherency_flags(FrameData).full_conceal();
     CurrentFrame.NoData = coherency_flags(FrameData).no_data();
     CurrentFrame.Source_FilePos = Source_FilePos;
@@ -1518,8 +1520,9 @@ bool dv_merge_private::Process(float Speed)
         }
     }
 
+    // Speed from the DV stream if present, else from the deck when the frame was received
     bool Frame_Speed = false;
-    if (!((Speed && Speed == 1.0) || GetDvSpeedIsNormalPlayback(DvSpeed)))
+    if (DvSpeed != INT_MIN ? !GetDvSpeedIsNormalPlayback(DvSpeed) : (Frame.DeckSpeed && Frame.DeckSpeed != 1.0))
     {
         Frame_Speed = true;
         if (OutputFrames_Speeds.empty() || !OutputFrames_Speeds[0])
@@ -1655,7 +1658,7 @@ void dv_merge_private::AddFrameAnalysis(size_t InputPos, size_t FramePos, const 
         return;
     if (ManageRepeatedFrame(InputPos, FrameData))
         return;
-    if (AppendFrameToList(InputPos, Source_FilePos, FramePos, FrameData))
+    if (AppendFrameToList(InputPos, Source_FilePos, FramePos, FrameData, Speed))
         return;
     if (ManagePartialFrame(InputPos, FrameData))
         return;
